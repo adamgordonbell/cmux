@@ -273,8 +273,39 @@ enum WorkspaceSlots {
         return .createdScratch(workspaceID: ws.id)
     }
 
+    /// No workspace carries the planning name (it was renamed, nuked by hand,
+    /// or lost in a restore). Without one, ⌘0/⌘1 are dead and every other
+    /// slot sits one above its sidebar position, so heal instead of failing:
+    /// make a fresh planning workspace at the top running the slot's command.
+    /// With no configured command it is a bare shell — still enough to put
+    /// the numbering back.
+    private static func recreatePlanningWorkspace(_ slot: Int, tabManager: TabManager) -> SelectOutcome {
+        let cfg = settings()
+        let role = (slot == 0) ? (cfg.slot0 ?? cfg.slot1) : (cfg.slot1 ?? cfg.slot0)
+        let command = role?.command.flatMap { $0.isEmpty ? nil : expandPath($0) }
+        slotsLogger.info(
+            "planning workspace missing; recreating command=\(command ?? "<none>", privacy: .public)"
+        )
+        let ws = tabManager.addWorkspace(
+            title: cfg.planningName,
+            workingDirectory: expandPath("~"),
+            initialTerminalCommand: command,
+            select: true
+        )
+        // Same hazard as a new scratch: landing next to a banished member gets
+        // the workspace adopted into the sealed group.
+        if ws.groupId != nil {
+            tabManager.removeWorkspaceFromGroup(workspaceId: ws.id)
+        }
+        _ = tabManager.reorderWorkspace(tabId: ws.id, toIndex: 0)
+        sinkBanishedGroup(in: tabManager)
+        return .healed(workspaceID: ws.id, surfaceID: nil)
+    }
+
     private static func selectPlanningSlot(_ slot: Int, tabManager: TabManager) -> SelectOutcome {
-        guard let planning = planningWorkspace(in: tabManager) else { return .planningMissing }
+        guard let planning = planningWorkspace(in: tabManager) else {
+            return recreatePlanningWorkspace(slot, tabManager: tabManager)
+        }
         tabManager.selectTab(planning)
 
         let cfg = settings()
